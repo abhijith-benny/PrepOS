@@ -784,8 +784,110 @@ function Planner() {
     }
   }
 
+  const TOPIC_NAME_FALLBACKS = {
+    'topic-1': 'Arrays & Strings',
+    'topic-2': 'Hashing',
+    'topic-3': 'Trees',
+    'topic-4': 'Graphs',
+    'topic-5': 'Dynamic Programming',
+    'topic-6': 'Number System',
+    'topic-7': 'Percentages',
+    'topic-8': 'Profit & Loss',
+    'topic-9': 'Time & Work',
+    'topic-10': 'Averages',
+    'topic-11': 'Operating Systems',
+    'topic-12': 'DBMS',
+    'topic-13': 'Computer Networks',
+    'topic-14': 'OOP',
+    'topic-15': 'Compiler Design',
+    'topic-16': 'Scalability',
+    'topic-17': 'API Design',
+    'topic-18': 'Caching',
+    'topic-19': 'Messaging',
+    'topic-20': 'Reliability',
+    'topic-21': 'Self Introduction',
+    'topic-22': 'Conflict Resolution',
+    'topic-23': 'Leadership',
+    'topic-24': 'Teamwork',
+    'topic-25': 'Career Goals',
+  }
+
+  function formatTopic(item) {
+    if (item.topic_name && !item.topic_name.startsWith('topic-')) {
+      return item.topic_name
+    }
+    return TOPIC_NAME_FALLBACKS[item.topic_id] || item.topic_name || item.topic_id
+  }
+
   const days = Array.from({ length: 7 }, (_, index) => index)
-  return <section className="planner-panel"><div className="planner-header"><div><div className="eyebrow">Weekly planner</div><h2>Your study week</h2><p>Small, focused blocks arranged around your available time.</p></div><button disabled={loading || generating} onClick={generate}>{generating ? 'Saving...' : 'Generate this week\'s plan'}</button></div>{message && <p className="planner-message">{message}</p>}{loading && <div className="planner-loading"><div className="skeleton" /><div className="skeleton" /><div className="skeleton short" /></div>}{!loading && !plan && <div className="planner-empty"><strong>No plan for this week yet.</strong><span>Generate a plan to place your next study blocks.</span></div>}{!loading && plan && <div className="week-grid">{days.map((day) => <div className="day-column" key={day}><h3>{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day]}</h3>{plan.sessions.filter((item) => item.day_of_week === day).map((item) => <article className={`session ${item.status}`} key={item.id}><strong>{item.topic_id}</strong><span>{item.start_time} · {item.duration_minutes} min</span>{item.status === 'scheduled' && <div className="session-actions"><button disabled={updatingId === item.id} onClick={() => updateSession(item.id, 'complete')}>{updatingId === item.id ? 'Saving...' : 'Complete'}</button><button disabled={updatingId === item.id} className="secondary" onClick={() => updateSession(item.id, 'skip')}>Skip</button></div>}<small>{item.status}</small></article>)}</div>)}</div>}</section>
+  return (
+    <section className="planner-panel">
+      <div className="planner-header">
+        <div>
+          <div className="eyebrow">Weekly planner</div>
+          <h2>Your study week</h2>
+          <p>Small, focused blocks arranged around your available time.</p>
+        </div>
+        <button disabled={loading || generating} onClick={generate}>
+          {generating ? 'Saving...' : "Generate this week's plan"}
+        </button>
+      </div>
+
+      {message && <p className="planner-message">{message}</p>}
+
+      {loading && (
+        <div className="planner-loading">
+          <div className="skeleton" />
+          <div className="skeleton" />
+          <div className="skeleton short" />
+        </div>
+      )}
+
+      {!loading && !plan && (
+        <div className="planner-empty">
+          <strong>No plan for this week yet.</strong>
+          <span>Generate a plan to place your next study blocks.</span>
+        </div>
+      )}
+
+      {!loading && plan && (
+        <div className="week-grid">
+          {days.map((day) => (
+            <div className="day-column" key={day}>
+              <h3>{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day]}</h3>
+              {plan.sessions
+                .filter((item) => item.day_of_week === day)
+                .map((item) => (
+                  <article className={`session ${item.status}`} key={item.id}>
+                    <strong className="session-title">{formatTopic(item)}</strong>
+                    {item.category && <span className="session-category-badge">{item.category}</span>}
+                    <span>{item.start_time} · {item.duration_minutes} min</span>
+                    {item.status === 'scheduled' && (
+                      <div className="session-actions">
+                        <button
+                          disabled={updatingId === item.id}
+                          onClick={() => updateSession(item.id, 'complete')}
+                        >
+                          {updatingId === item.id ? 'Saving...' : 'Complete'}
+                        </button>
+                        <button
+                          disabled={updatingId === item.id}
+                          className="secondary"
+                          onClick={() => updateSession(item.id, 'skip')}
+                        >
+                          Skip
+                        </button>
+                      </div>
+                    )}
+                    <small>{item.status}</small>
+                  </article>
+                ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
 }
 
 function CodingPractice() {

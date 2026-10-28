@@ -7,12 +7,37 @@ from supabase import Client, create_client
 from app.shared.repositories.retry import retry_supabase
 
 
+REAL_TOPIC_NAMES = [
+    ("Arrays & Strings", "DSA"),
+    ("Hashing", "DSA"),
+    ("Trees", "DSA"),
+    ("Graphs", "DSA"),
+    ("Dynamic Programming", "DSA"),
+    ("Number System", "aptitude"),
+    ("Percentages", "aptitude"),
+    ("Profit & Loss", "aptitude"),
+    ("Time & Work", "aptitude"),
+    ("Averages", "aptitude"),
+    ("Operating Systems", "CS core"),
+    ("DBMS", "CS core"),
+    ("Computer Networks", "CS core"),
+    ("OOP", "CS core"),
+    ("Compiler Design", "CS core"),
+    ("Scalability", "system design"),
+    ("API Design", "system design"),
+    ("Caching", "system design"),
+    ("Messaging", "system design"),
+    ("Reliability", "system design"),
+    ("Self Introduction", "behavioral"),
+    ("Conflict Resolution", "behavioral"),
+    ("Leadership", "behavioral"),
+    ("Teamwork", "behavioral"),
+    ("Career Goals", "behavioral"),
+]
+
 DEFAULT_TOPICS = [
-    {"id": f"topic-{index}", "name": f"Topic {index}", "category": category}
-    for index, category in enumerate(
-        ["DSA"] * 5 + ["aptitude"] * 5 + ["CS core"] * 5 + ["system design"] * 5 + ["behavioral"] * 5,
-        start=1,
-    )
+    {"id": f"topic-{index}", "name": name, "category": category}
+    for index, (name, category) in enumerate(REAL_TOPIC_NAMES, start=1)
 ]
 
 

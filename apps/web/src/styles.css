@@ -196,6 +196,8 @@ p { color: var(--color-muted); }
 .day-column h3 { margin: 0 0 var(--space-3); color: var(--color-muted); font-family: var(--font-body); font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; }
 .session { display: grid; gap: var(--space-2); margin-bottom: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-line); border-left: 3px solid var(--color-accent); border-radius: var(--radius-small); background: var(--color-surface); box-shadow: var(--shadow-small); font-size: 13px; animation: panel-in 220ms ease both; }
 .session strong { font-family: var(--font-display); font-size: 14px; }
+.session-title { display: block; font-weight: 600; color: var(--color-ink); line-height: 1.3; }
+.session-category-badge { display: inline-block; width: fit-content; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 6px; border-radius: 4px; background: var(--color-accent-soft); color: var(--color-accent-dark); }
 .session span, .session small { color: var(--color-muted); }
 .session small { text-transform: capitalize; }
 .session.completed { border-left-color: var(--color-success); background: var(--color-success-soft); }

@@ -121,12 +121,16 @@ def build_weekly_plan(
         return ScheduleResult(False, [], reason, minimum_hours, solver.WallTime())
 
     start = week_start or date.today()
+    topics_by_id = {str(t["id"]): t for t in topics}
     sessions = []
     for (day, time, topic_id), variable in variables.items():
         if solver.Value(variable):
+            topic_info = topics_by_id.get(str(topic_id), {})
             sessions.append({
                 "id": None,
                 "topic_id": topic_id,
+                "topic_name": topic_info.get("name") or topic_id,
+                "category": topic_info.get("category", ""),
                 "day_of_week": day,
                 "date": (start + timedelta(days=day)).isoformat(),
                 "start_time": time,

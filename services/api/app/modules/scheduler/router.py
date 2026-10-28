@@ -56,7 +56,28 @@ EVENT_BUS.subscribe(SkillUpdated.__name__, _on_skill_updated)
 
 
 def _serialize(plan: dict[str, Any]) -> dict[str, Any]:
-    return {**plan, "sessions": plan.get("sessions", [])}
+    try:
+        topics = topic_repository.list_topics()
+        topics_by_id = {str(t["id"]): t for t in topics}
+        for t in topics:
+            if t.get("name"):
+                topics_by_id[t["name"]] = t
+    except Exception:
+        topics_by_id = {}
+
+    raw_sessions = plan.get("sessions", [])
+    enriched_sessions = []
+    for s in raw_sessions:
+        tid = str(s.get("topic_id", ""))
+        t_info = topics_by_id.get(tid, {})
+        topic_name = s.get("topic_name") or t_info.get("name") or tid
+        category = s.get("category") or t_info.get("category") or ""
+        enriched_sessions.append({
+            **s,
+            "topic_name": topic_name,
+            "category": category,
+        })
+    return {**plan, "sessions": enriched_sessions}
 
 
 @router.get("/ping")
@@ -150,7 +171,18 @@ def _update_session(session_id: str, user_id: str, session_status: str) -> dict[
     session = study_plan_repository.update_session(user_id, current["id"], session_id, session_status)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    return session
+    try:
+        topics = topic_repository.list_topics()
+        topics_by_id = {str(t["id"]): t for t in topics}
+    except Exception:
+        topics_by_id = {}
+    tid = str(session.get("topic_id", ""))
+    t_info = topics_by_id.get(tid, {})
+    return {
+        **session,
+        "topic_name": session.get("topic_name") or t_info.get("name") or tid,
+        "category": session.get("category") or t_info.get("category") or "",
+    }
 
 
 @router.get("/history")
