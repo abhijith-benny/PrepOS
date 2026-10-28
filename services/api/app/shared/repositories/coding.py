@@ -16,12 +16,43 @@ class InMemoryCodingRepository:
         ])]
         self.assignments: dict[str, list[dict[str, Any]]] = {}
 
-    def choose(self, user_id: str, weak_topic_ids: list[str]) -> dict[str, Any]:
-        assigned = {item["problem_id"] for item in self.assignments.get(user_id, [])}
-        problem = next((item for item in self.problems if item["id"] not in assigned and (not weak_topic_ids or item["topic_id"] in weak_topic_ids)), None) or next(item for item in self.problems if item["id"] not in assigned)
-        assignment = {"id": str(uuid4()), "user_id": user_id, "problem_id": problem["id"], "assigned_at": datetime.now(timezone.utc).isoformat(), "status": "pending", "verified_at": None, "problem": problem}
+    def get_all_problems(self) -> list[dict[str, Any]]:
+        return list(self.problems)
+
+    def assign_problem(self, user_id: str, problem_id: str, rationale: str | None = None) -> dict[str, Any]:
+        problem = next((item for item in self.problems if item["id"] == problem_id or item.get("leetcode_slug") == problem_id), None)
+        if not problem and self.problems:
+            problem = self.problems[0]
+        actual_id = problem["id"] if problem else problem_id
+        assignment = {
+            "id": str(uuid4()),
+            "user_id": user_id,
+            "problem_id": actual_id,
+            "assigned_at": datetime.now(timezone.utc).isoformat(),
+            "status": "pending",
+            "verified_at": None,
+            "problem": problem,
+            "rationale": rationale,
+        }
         self.assignments.setdefault(user_id, []).append(assignment)
         return assignment
+
+    def choose(self, user_id: str, weak_topic_ids: list[str], rationale: str | None = None) -> dict[str, Any]:
+        assigned = {item["problem_id"] for item in self.assignments.get(user_id, [])}
+        problem = next((item for item in self.problems if item["id"] not in assigned and (weak_topic_ids and item["topic_id"] in weak_topic_ids)), None)
+        if not problem:
+            problem = next((item for item in self.problems if item["id"] not in assigned), None)
+        if not problem:
+            raise ValueError("No unassigned coding problems are available")
+        return self.assign_problem(user_id, problem["id"], rationale=rationale)
+
+    def suggest_problems(self, topic_ids: list[str], limit: int = 3) -> list[dict[str, Any]]:
+        """Return up to *limit* problems for the given topic_ids without creating assignments."""
+        if topic_ids:
+            matched = [p for p in self.problems if p["topic_id"] in topic_ids]
+        else:
+            matched = list(self.problems)
+        return matched[:limit]
 
     def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
         return list(self.assignments.get(user_id, []))
@@ -40,26 +71,58 @@ class InMemoryCodingRepository:
 class SupabaseCodingRepository:
     def __init__(self, client: Client) -> None:
         self.client = client
+        self._rationales: dict[str, str] = {}
 
-    def choose(self, user_id: str, weak_topic_ids: list[str]) -> dict[str, Any]:
-        query = self.client.table("coding_problems").select("*")
-        if weak_topic_ids:
-            query = query.in_("topic_id", weak_topic_ids)
-        problems = retry_supabase(lambda: query.limit(20).execute()).data
-        if not problems:
-            problems = retry_supabase(lambda: self.client.table("coding_problems").select("*").limit(20).execute()).data
+    def get_all_problems(self) -> list[dict[str, Any]]:
+        rows = retry_supabase(lambda: self.client.table("coding_problems").select("*").execute()).data
+        return rows or []
+
+    def assign_problem(self, user_id: str, problem_id: str, rationale: str | None = None) -> dict[str, Any]:
+        prob_rows = retry_supabase(lambda: self.client.table("coding_problems").select("*").eq("id", problem_id).limit(1).execute()).data
+        problem = prob_rows[0] if prob_rows else None
+        row = {"user_id": user_id, "problem_id": problem_id, "status": "pending"}
+        saved = retry_supabase(lambda: self.client.table("coding_assignments").insert(row).execute()).data[0]
+        if rationale:
+            self._rationales[saved["id"]] = rationale
+        return {**saved, "problem": problem, "rationale": rationale}
+
+    def choose(self, user_id: str, weak_topic_ids: list[str], rationale: str | None = None) -> dict[str, Any]:
         assigned = retry_supabase(lambda: self.client.table("coding_assignments").select("problem_id").eq("user_id", user_id).execute()).data
         used = {row["problem_id"] for row in assigned}
+
+        problems = []
+        if weak_topic_ids:
+            query = self.client.table("coding_problems").select("*").in_("topic_id", weak_topic_ids)
+            problems = retry_supabase(lambda: query.limit(50).execute()).data or []
         problem = next((row for row in problems if row["id"] not in used), None)
         if not problem:
+            all_problems = retry_supabase(lambda: self.client.table("coding_problems").select("*").limit(100).execute()).data or []
+            problem = next((row for row in all_problems if row["id"] not in used), None)
+        if not problem:
             raise ValueError("No unassigned coding problems are available")
-        row = {"user_id": user_id, "problem_id": problem["id"], "status": "pending"}
-        saved = retry_supabase(lambda: self.client.table("coding_assignments").insert(row).execute()).data[0]
-        return {**saved, "problem": problem}
+        return self.assign_problem(user_id, problem["id"], rationale=rationale)
+
+    def suggest_problems(self, topic_ids: list[str], limit: int = 3) -> list[dict[str, Any]]:
+        """Return up to *limit* problems for the given topic_ids without creating assignments."""
+        query = self.client.table("coding_problems").select("*")
+        if topic_ids:
+            query = query.in_("topic_id", topic_ids)
+        rows = retry_supabase(lambda: query.limit(limit).execute()).data
+        if not rows and topic_ids:
+            # fall back to any problems if none match the specific topics
+            rows = retry_supabase(lambda: self.client.table("coding_problems").select("*").limit(limit).execute()).data
+        return rows[:limit]
 
     def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
         rows = retry_supabase(lambda: self.client.table("coding_assignments").select("*,coding_problems(*)").eq("user_id", user_id).order("assigned_at", desc=True).execute()).data
-        return [{**row, "problem": row.pop("coding_problems", None)} for row in rows]
+        return [
+            {
+                **row,
+                "problem": row.pop("coding_problems", None),
+                "rationale": self._rationales.get(row["id"]) or row.get("rationale"),
+            }
+            for row in rows
+        ]
 
     def get(self, user_id: str, assignment_id: str) -> dict[str, Any] | None:
         rows = retry_supabase(lambda: self.client.table("coding_assignments").select("*,coding_problems(*)").eq("id", assignment_id).eq("user_id", user_id).limit(1).execute()).data
@@ -67,11 +130,16 @@ class SupabaseCodingRepository:
             return None
         row = rows[0]
         row["problem"] = row.pop("coding_problems", None)
+        row["rationale"] = self._rationales.get(row["id"]) or row.get("rationale")
         return row
 
     def update(self, user_id: str, assignment_id: str, status: str) -> dict[str, Any] | None:
         rows = retry_supabase(lambda: self.client.table("coding_assignments").update({"status": status, "verified_at": datetime.now(timezone.utc).isoformat() if status == "verified" else None}).eq("id", assignment_id).eq("user_id", user_id).execute()).data
-        return rows[0] if rows else None
+        if rows:
+            row = rows[0]
+            row["rationale"] = self._rationales.get(assignment_id) or row.get("rationale")
+            return row
+        return None
 
 
 def create_coding_repository(url: str, service_role_key: str):
