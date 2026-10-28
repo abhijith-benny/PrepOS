@@ -24,6 +24,7 @@ export default function Interview() {
 
   const timerRef = useRef(null)
   const recognitionRef = useRef(null)
+  const isRecordingRef = useRef(false)
   const speechBaseTextRef = useRef('')
 
   // Initialize Web Speech Recognition if supported by browser
@@ -36,33 +37,75 @@ export default function Interview() {
       recognition.lang = 'en-US'
 
       recognition.onresult = (event) => {
-        let finalPhrase = ''
-        let interimPhrase = ''
+        let sessionFinal = ''
+        let sessionInterim = ''
 
         for (let i = 0; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript
-          if (event.results[i].isFinal) {
-            finalPhrase += (finalPhrase ? ' ' : '') + transcript.trim()
+          const res = event.results[i]
+          if (res.isFinal) {
+            sessionFinal += (sessionFinal ? ' ' : '') + res[0].transcript.trim()
           } else {
-            interimPhrase += transcript
+            sessionInterim += res[0].transcript
           }
         }
 
-        const base = speechBaseTextRef.current ? speechBaseTextRef.current + ' ' : ''
-        const finalPart = finalPhrase ? finalPhrase : ''
-        const interimPart = interimPhrase ? (finalPart ? ' ' : '') + interimPhrase.trim() : ''
-        setUserAnswer((base + finalPart + (interimPart ? ' ' + interimPart : '')).trim())
+        const base = speechBaseTextRef.current ? speechBaseTextRef.current.trim() : ''
+        let combined = base
+        if (sessionFinal) {
+          combined = combined ? `${combined} ${sessionFinal}` : sessionFinal
+        }
+        if (sessionInterim) {
+          combined = combined ? `${combined} ${sessionInterim.trim()}` : sessionInterim.trim()
+        }
+        setUserAnswer(combined)
       }
 
-      recognition.onerror = () => {
-        setIsRecording(false)
+      recognition.onerror = (event) => {
+        // 'no-speech' happens when the speaker pauses between sentences to think; do NOT abort!
+        if (event.error === 'no-speech') {
+          return
+        }
+        console.warn('Speech recognition event:', event.error)
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          isRecordingRef.current = false
+          setIsRecording(false)
+          setError('Microphone access denied. Please allow microphone permissions in your browser.')
+        }
       }
 
       recognition.onend = () => {
-        setIsRecording(false)
+        // If the user has not manually clicked Stop, Chrome paused due to silence -> restart automatically!
+        if (isRecordingRef.current) {
+          setUserAnswer((prev) => {
+            speechBaseTextRef.current = prev.trim()
+            return prev
+          })
+          try {
+            recognition.start()
+          } catch (e) {
+            setTimeout(() => {
+              if (isRecordingRef.current) {
+                try {
+                  recognition.start()
+                } catch (err) {}
+              }
+            }, 150)
+          }
+        } else {
+          setIsRecording(false)
+        }
       }
 
       recognitionRef.current = recognition
+    }
+
+    return () => {
+      isRecordingRef.current = false
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop()
+        } catch (e) {}
+      }
     }
   }, [])
 
@@ -85,15 +128,19 @@ export default function Interview() {
       return
     }
 
-    if (isRecording) {
-      recognitionRef.current.stop()
+    if (isRecordingRef.current) {
+      isRecordingRef.current = false
       setIsRecording(false)
+      try {
+        recognitionRef.current.stop()
+      } catch (e) {}
       speechBaseTextRef.current = userAnswer.trim()
     } else {
+      isRecordingRef.current = true
+      setIsRecording(true)
       speechBaseTextRef.current = userAnswer.trim()
       try {
         recognitionRef.current.start()
-        setIsRecording(true)
       } catch (err) {
         console.error(err)
       }
@@ -104,6 +151,7 @@ export default function Interview() {
     setError('')
     setSessionReport(null)
     setLastTurnFeedback(null)
+    speechBaseTextRef.current = ''
     try {
       const created = await apiRequest(
         '/interview/sessions',
@@ -113,6 +161,7 @@ export default function Interview() {
             round_type: roundType,
             target_role: targetRole,
             total_questions: Number(totalQuestions),
+            force_new: true,
           }),
         },
         token
@@ -125,6 +174,7 @@ export default function Interview() {
   }
 
   async function loadNextQuestion(sessionId = activeSession?.id) {
+    speechBaseTextRef.current = ''
     setUserAnswer('')
     setLastTurnFeedback(null)
     try {
@@ -146,9 +196,12 @@ export default function Interview() {
     }
     setError('')
     setSubmitting(true)
-    if (isRecording && recognitionRef.current) {
-      recognitionRef.current.stop()
+    if (isRecordingRef.current && recognitionRef.current) {
+      isRecordingRef.current = false
       setIsRecording(false)
+      try {
+        recognitionRef.current.stop()
+      } catch (e) {}
     }
 
     try {

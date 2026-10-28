@@ -12,6 +12,7 @@ class InterviewSessionCreate(BaseModel):
     round_type: RoundType = "technical"
     target_role: str = "Software Engineer"
     total_questions: int = Field(default=5, ge=1, le=10)
+    force_new: bool = True
 
 
 class RubricScores(BaseModel):

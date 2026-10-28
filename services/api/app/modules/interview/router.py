@@ -48,11 +48,21 @@ class InterviewStore:
         if settings.supabase_url and settings.supabase_service_role_key and create_client:
             self.supabase = create_client(settings.supabase_url, settings.supabase_service_role_key)
 
-    def start(self, user_id: str, round_type: str, target_role: str, total_questions: int) -> dict[str, Any]:
+    def start(
+        self,
+        user_id: str,
+        round_type: str,
+        target_role: str,
+        total_questions: int,
+        force_new: bool = True,
+    ) -> dict[str, Any]:
         # Check if user already has an active session
         existing = self._find_in_progress(user_id)
         if existing:
-            return existing
+            if not force_new and existing.get("round_type") == round_type and existing.get("target_role") == target_role:
+                return existing
+            # If user started a new session or switched roles, complete the old one
+            self.update_session(existing["id"], {"status": "completed"})
 
         session_id = str(uuid4())
         session = {
@@ -182,6 +192,7 @@ def start_interview(
         round_type=payload.round_type,
         target_role=payload.target_role,
         total_questions=payload.total_questions,
+        force_new=payload.force_new,
     )
 
 
@@ -208,13 +219,17 @@ def get_next_question(
     turn_number = curr_index + 1
     turns = STORE.get_turns(session_id)
     last_feedback = turns[-1].get("feedback") if turns else None
+    past_questions = [t.get("question") for t in turns if t.get("question")]
 
     q_data = InterviewQuestionGenerator.generate_question(
         round_type=session["round_type"],
         target_role=session["target_role"],
         turn_number=turn_number,
         previous_feedback=last_feedback,
+        past_questions=past_questions,
     )
+    q_data["turn_number"] = turn_number
+    STORE.update_session(session_id, {"current_question": q_data})
 
     return NextQuestionResponse(
         session_id=session_id,
@@ -245,12 +260,19 @@ def submit_answer(
         raise HTTPException(status_code=400, detail="Interview session is already completed")
 
     turn_num = payload.turn_number
-    # Generate the question details that were asked for this turn
-    q_data = InterviewQuestionGenerator.generate_question(
-        round_type=session["round_type"],
-        target_role=session["target_role"],
-        turn_number=turn_num,
-    )
+    # Use the question recorded for this turn, or generate with past context
+    curr_q = session.get("current_question")
+    if curr_q and curr_q.get("turn_number") == turn_num:
+        q_data = curr_q
+    else:
+        turns = STORE.get_turns(session_id)
+        past_questions = [t.get("question") for t in turns if t.get("question")]
+        q_data = InterviewQuestionGenerator.generate_question(
+            round_type=session["round_type"],
+            target_role=session["target_role"],
+            turn_number=turn_num,
+            past_questions=past_questions,
+        )
 
     # Evaluate the student's answer using rubric criteria
     evaluation = InterviewRubricEvaluator.evaluate(
