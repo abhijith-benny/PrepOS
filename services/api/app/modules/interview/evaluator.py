@@ -6,6 +6,7 @@ import re
 from typing import Any
 import httpx
 
+from app.core.config import settings
 from .schemas import RubricScores
 
 
@@ -23,20 +24,37 @@ class InterviewRubricEvaluator:
         time_taken_s: float = 0.0,
         custom_key: str | None = None,
     ) -> dict[str, Any]:
-        from app.core.config import settings
-        api_key = (
-            custom_key
-            or settings.gemini_api_key
-            or os.getenv("GEMINI_API_KEY")
-            or settings.openai_api_key
-            or os.getenv("OPENAI_API_KEY")
-        )
+        groq_key = settings.groq_api_key or os.getenv("GROQ_API_KEY")
+        gemini_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY")
+        openai_key = settings.openai_api_key or os.getenv("OPENAI_API_KEY")
+        api_key = custom_key or groq_key or gemini_key or openai_key
 
-        # If API key is available, attempt LLM evaluation with fast timeout fallback
+        # 1. Immediate fast-path for empty, too-short (<10 words), or repetitive input
+        text = answer_transcript.strip().lower()
+        words = re.findall(r"\w+", text)
+        word_count = len(words)
+        if word_count < 10 or (word_count >= 6 and (len(set(words)) / max(word_count, 1)) < 0.45):
+            return cls._evaluate_heuristic(
+                round_type=round_type,
+                question=question,
+                answer_transcript=answer_transcript,
+                model_answer=model_answer,
+                time_taken_s=time_taken_s,
+            )
+
+        # 2. If API key is available, attempt LLM evaluation with fast timeout fallback
         if api_key:
             try:
-                # If key starts with AIzaSy (Google standard) or configured as Gemini
-                if api_key.startswith("AIza") or not api_key.startswith("sk-"):
+                if api_key.startswith("gsk_") or (groq_key and api_key == groq_key):
+                    return cls._evaluate_groq(
+                        api_key=api_key,
+                        round_type=round_type,
+                        question=question,
+                        topic=topic,
+                        answer_transcript=answer_transcript,
+                        model_answer=model_answer,
+                    )
+                elif api_key.startswith("AIza"):
                     return cls._evaluate_gemini(
                         api_key=api_key,
                         round_type=round_type,
@@ -297,3 +315,67 @@ accuracy (0-10), structure (0-10), communication (0-10), overall (0-100), feedba
                     "improvements": parsed.get("improvements", ["Add more depth on edge cases"]),
                 }
         raise RuntimeError("OpenAI API call failed")
+
+    @classmethod
+    def _evaluate_groq(
+        cls,
+        api_key: str,
+        round_type: str,
+        question: str,
+        topic: str | None,
+        answer_transcript: str,
+        model_answer: str,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        from app.core.config import settings
+        prompt = f"""
+You are an expert technical and HR placement interviewer for top software engineering companies.
+Evaluate the candidate's interview answer based on the following rubric.
+
+Round Type: {round_type}
+Topic: {topic or 'General'}
+Question: {question}
+Candidate's Answer: {answer_transcript}
+Ideal Reference Answer: {model_answer}
+
+Provide evaluation in exact JSON format with the following keys:
+- accuracy: float from 0 to 10
+- structure: float from 0 to 10
+- communication: float from 0 to 10
+- overall: float from 0 to 100
+- feedback: concise actionable feedback (1-3 sentences)
+- strengths: list of 1-3 specific positive aspects
+- improvements: list of 1-3 specific actionable improvements
+"""
+        groq_model = model or settings.groq_model or "openai/gpt-oss-120b"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json={
+                    "model": groq_model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.2,
+                },
+            )
+            if resp.status_code == 200:
+                raw_text = resp.json()["choices"][0]["message"]["content"]
+                parsed = json.loads(raw_text)
+                return {
+                    "scores": RubricScores(
+                        accuracy=float(parsed.get("accuracy", 7.0)),
+                        structure=float(parsed.get("structure", 7.0)),
+                        communication=float(parsed.get("communication", 7.0)),
+                        overall=float(parsed.get("overall", 70.0)),
+                    ),
+                    "feedback": parsed.get("feedback", "Good effort with room for technical depth."),
+                    "strengths": parsed.get("strengths", ["Solid foundational answer"]),
+                    "improvements": parsed.get("improvements", ["Provide deeper technical clarity"]),
+                }
+        raise RuntimeError(f"Groq API call failed: {resp.status_code} - {resp.text}")
+
