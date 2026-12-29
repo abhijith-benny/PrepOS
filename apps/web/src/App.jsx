@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { supabase } from './supabaseClient'
+import { authClient } from './authClient'
 import { useAuthStore } from './store/authStore'
 import { apiRequest } from './apiClient'
 import Interview from './Interview'
@@ -26,21 +26,63 @@ function Brand() {
 function SignInForm() {
   const { setSession } = useAuthStore()
   const [mode, setMode] = useState('login')
+  const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [resetToken, setResetToken] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [info, setInfo] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+
+  function switchMode(nextMode) {
+    setMode(nextMode)
+    setError('')
+    setInfo('')
+    setResetToken('')
+    setNewPassword('')
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
     setError('')
+    setInfo('')
     setSaving(true)
+
+    if (mode === 'forgot') {
+      if (!resetToken) {
+        const res = await authClient.forgotPassword({ email })
+        if (res.error) {
+          setError(res.error.message)
+          setSaving(false)
+          return
+        }
+        if (res.data?.reset_token) {
+          setResetToken(res.data.reset_token)
+          setInfo('Account verified. Enter your new password below.')
+        } else {
+          setInfo(res.data?.message || 'If an account exists for that email, a reset token was generated.')
+        }
+        setSaving(false)
+        return
+      }
+
+      const resetRes = await authClient.resetPassword({ token: resetToken, newPassword })
+      if (resetRes.error) {
+        setError(resetRes.error.message)
+        setSaving(false)
+        return
+      }
+      setSession(resetRes.data.session)
+      setSaving(false)
+      return
+    }
 
     let response
     if (mode === 'signup') {
-      response = await supabase.auth.signUp({ email, password })
+      response = await authClient.signUp({ email, password, fullName })
     } else {
-      response = await supabase.auth.signInWithPassword({ email, password })
+      response = await authClient.signInWithPassword({ email, password })
     }
 
     if (response.error) {
@@ -53,19 +95,54 @@ function SignInForm() {
     setSaving(false)
   }
 
+  const headingTitle =
+    mode === 'signup' ? 'Create account' : mode === 'forgot' ? 'Reset password' : 'Welcome back'
+  const headingSubtitle =
+    mode === 'signup'
+      ? 'Build a focused plan for the role ahead.'
+      : mode === 'forgot'
+        ? 'Recover access to your local PrepOS account.'
+        : 'Continue where your preparation left off.'
+
   return (
     <div className="auth-layout"><div className="auth-card">
       <Brand />
-      <div className="page-heading"><div><div className="eyebrow">Your preparation workspace</div><h2>{mode === 'signup' ? 'Create account' : 'Welcome back'}</h2><p>{mode === 'signup' ? 'Build a focused plan for the role ahead.' : 'Continue where your preparation left off.'}</p></div></div>
+      <div className="page-heading"><div><div className="eyebrow">Your preparation workspace</div><h2>{headingTitle}</h2><p>{headingSubtitle}</p></div></div>
       <form onSubmit={handleSubmit} className="stack">
-        <div className="form-field"><label htmlFor="email">Email address</label><input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required /></div>
-        <div className="form-field"><label htmlFor="password">Password</label><input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" required /></div>
+        {mode === 'signup' && (
+          <div className="form-field"><label htmlFor="full-name">Full name <span className="optional-mark">Optional</span></label><input id="full-name" type="text" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your name" /></div>
+        )}
+        <div className="form-field"><label htmlFor="email">Email address</label><input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required disabled={mode === 'forgot' && Boolean(resetToken)} /></div>
+        {mode !== 'forgot' && (
+          <div className="form-field"><label htmlFor="password">Password</label><input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" required minLength={6} /></div>
+        )}
+        {mode === 'forgot' && resetToken && (
+          <div className="form-field"><label htmlFor="new-password">New password</label><input id="new-password" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 6 characters" required minLength={6} /></div>
+        )}
         {error && <p className="error">{error}</p>}
-        <button type="submit" disabled={saving}>{saving ? 'Saving...' : mode === 'signup' ? 'Sign up' : 'Log in'}</button>
+        {info && <p className="success">{info}</p>}
+        <button type="submit" disabled={saving}>
+          {saving
+            ? 'Please wait...'
+            : mode === 'signup'
+              ? 'Sign up'
+              : mode === 'forgot'
+                ? resetToken
+                  ? 'Save new password'
+                  : 'Continue'
+                : 'Log in'}
+        </button>
       </form>
-      <button className="secondary" onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')}>
-        {mode === 'signup' ? 'Switch to login' : 'Need an account?'}
-      </button>
+      <div className="stack">
+        {mode === 'login' && (
+          <button type="button" className="secondary" onClick={() => switchMode('forgot')}>
+            Forgot password?
+          </button>
+        )}
+        <button type="button" className="secondary" onClick={() => switchMode(mode === 'signup' ? 'login' : mode === 'forgot' ? 'login' : 'signup')}>
+          {mode === 'signup' || mode === 'forgot' ? 'Switch to login' : 'Need an account?'}
+        </button>
+      </div>
     </div></div>
   )
 }
@@ -90,7 +167,7 @@ function OnboardingForm({ profile = null, mode = 'onboarding', onSaved }) {
       return
     }
     const payload = {
-      full_name: user?.email ?? 'Learner',
+      full_name: user?.full_name || user?.email || 'Learner',
       target_role: form.target_role,
       target_date: form.target_date,
       weekly_hours: Number(form.weekly_hours),
@@ -100,7 +177,7 @@ function OnboardingForm({ profile = null, mode = 'onboarding', onSaved }) {
       leetcode_username: form.leetcode_username.trim() || null,
     }
     try {
-      const { data: sessionData } = await supabase.auth.refreshSession()
+      const { data: sessionData } = await authClient.getSession()
       const token = sessionData.session?.access_token || session?.access_token
       if (!token) {
         throw new Error('You need to be signed in to save your profile.')
@@ -1272,7 +1349,7 @@ function AppShell() {
     if (!currentToken) return
     async function loadProfile() {
       try {
-        const { data: sessionData } = await supabase.auth.refreshSession()
+        const { data: sessionData } = await authClient.getSession()
         const token = sessionData.session?.access_token || currentToken
         const data = await apiRequest('/me', { method: 'GET' }, token)
         setProfile(data)
@@ -1329,7 +1406,7 @@ function AppShell() {
         </nav>
         <div className="sidebar-footer">
           <span className="user-caption">{session?.user?.email || 'Learner workspace'}</span>
-          {session && <button onClick={() => supabase.auth.signOut().then(() => clearSession())}>Log out</button>}
+          {session && <button onClick={() => authClient.signOut().then(() => clearSession())}>Log out</button>}
         </div>
       </aside>
       <main className="content">
@@ -1354,12 +1431,12 @@ export default function App() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
+    authClient.getSession().then(({ data }) => {
       setSession(data.session)
       setLoading(false)
     })
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: authListener } = authClient.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession)
     })
 

@@ -118,7 +118,7 @@ def create_attempt(
     )
 
 
-for module_name in ["diagnostic", "scheduler", "srs", "interview", "coding_practice"]:
+for module_name in ["auth", "diagnostic", "scheduler", "srs", "interview", "coding_practice"]:
     try:
         module = import_module(f"app.modules.{module_name}.router")
         app.include_router(module.router)

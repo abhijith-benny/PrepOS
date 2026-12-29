@@ -10,6 +10,30 @@ from app.core.config import settings
 from .schemas import RubricScores
 
 
+def _parse_json_object(raw_text: str) -> dict[str, Any]:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
+
+
+def _clamp_scores(parsed: dict[str, Any]) -> RubricScores:
+    def _score(key: str, default: float, upper: float) -> float:
+        try:
+            val = float(parsed.get(key, default))
+        except (TypeError, ValueError):
+            val = default
+        return round(min(upper, max(0.0, val)), 1)
+
+    return RubricScores(
+        accuracy=_score("accuracy", 7.0, 10.0),
+        structure=_score("structure", 7.0, 10.0),
+        communication=_score("communication", 7.0, 10.0),
+        overall=_score("overall", 70.0, 100.0),
+    )
+
+
 class InterviewRubricEvaluator:
     """Evaluates interview answers using rubric criteria and returns scoring and structured feedback."""
 
@@ -27,7 +51,6 @@ class InterviewRubricEvaluator:
         groq_key = settings.groq_api_key or os.getenv("GROQ_API_KEY")
         gemini_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY")
         openai_key = settings.openai_api_key or os.getenv("OPENAI_API_KEY")
-        api_key = custom_key or groq_key or gemini_key or openai_key
 
         # 1. Immediate fast-path for empty, too-short (<10 words), or repetitive input
         text = answer_transcript.strip().lower()
@@ -42,39 +65,52 @@ class InterviewRubricEvaluator:
                 time_taken_s=time_taken_s,
             )
 
-        # 2. If API key is available, attempt LLM evaluation with fast timeout fallback
-        if api_key:
+        # 2. Try configured LLM providers in order with fast fallback
+        candidates: list[tuple[str, str]] = []
+        if custom_key:
+            if custom_key.startswith("gsk_"):
+                candidates.append(("groq", custom_key))
+            elif custom_key.startswith("AIza"):
+                candidates.append(("gemini", custom_key))
+            else:
+                candidates.append(("openai", custom_key))
+        if groq_key:
+            candidates.append(("groq", groq_key))
+        if gemini_key:
+            candidates.append(("gemini", gemini_key))
+        if openai_key:
+            candidates.append(("openai", openai_key))
+
+        for provider, key in candidates:
             try:
-                if api_key.startswith("gsk_") or (groq_key and api_key == groq_key):
+                if provider == "groq":
                     return cls._evaluate_groq(
-                        api_key=api_key,
+                        api_key=key,
                         round_type=round_type,
                         question=question,
                         topic=topic,
                         answer_transcript=answer_transcript,
                         model_answer=model_answer,
                     )
-                elif api_key.startswith("AIza"):
+                if provider == "gemini":
                     return cls._evaluate_gemini(
-                        api_key=api_key,
+                        api_key=key,
                         round_type=round_type,
                         question=question,
                         topic=topic,
                         answer_transcript=answer_transcript,
                         model_answer=model_answer,
                     )
-                else:
-                    return cls._evaluate_openai(
-                        api_key=api_key,
-                        round_type=round_type,
-                        question=question,
-                        topic=topic,
-                        answer_transcript=answer_transcript,
-                        model_answer=model_answer,
-                    )
+                return cls._evaluate_openai(
+                    api_key=key,
+                    round_type=round_type,
+                    question=question,
+                    topic=topic,
+                    answer_transcript=answer_transcript,
+                    model_answer=model_answer,
+                )
             except Exception:
-                # Graceful fallback to heuristic evaluation
-                pass
+                continue
 
         return cls._evaluate_heuristic(
             round_type=round_type,
@@ -119,16 +155,22 @@ class InterviewRubricEvaluator:
                 "improvements": ["Elaborate on technical steps, algorithms, data structures, and complexity trade-offs."],
             }
 
-        # Extract keywords from model answer and question
-        model_words = set(re.findall(r"\b[a-z]{4,}\b", model_answer.lower()))
-        question_words = set(re.findall(r"\b[a-z]{4,}\b", question.lower()))
+        # Extract keywords (3+ chars to capture bfs, dfs, lru, cap, sql, api, tcp, etc.)
+        model_words = set(re.findall(r"\b[a-z]{3,}\b", model_answer.lower()))
+        question_words = set(re.findall(r"\b[a-z]{3,}\b", question.lower()))
         common_words = {
+            "the", "and", "for", "are", "but", "not", "you", "all", "can", "had",
+            "her", "was", "one", "our", "out", "use", "how", "why", "who",
             "this", "that", "with", "have", "from", "which", "would", "about",
-            "there", "their", "what", "when", "where", "your", "explain", "would"
+            "there", "their", "what", "when", "where", "your", "explain", "into",
+            "than", "then", "also", "more", "some", "such", "when", "each",
         }
         key_terms = (model_words | question_words) - common_words
 
-        matched_terms = [term for term in key_terms if term in text]
+        matched_terms = [
+            term for term in key_terms
+            if re.search(rf"\b{re.escape(term)}\w*", text)
+        ]
         coverage_ratio = len(matched_terms) / max(len(key_terms), 1)
 
         # If zero technical keywords matched, reject as off-topic
@@ -165,7 +207,7 @@ class InterviewRubricEvaluator:
 
             feedback = (
                 f"Addressed key relevant concepts: {', '.join(matched_terms[:3])}. "
-                + ("Good time/space complexity analysis included. " if has_complexity else "Make sure to explicitly state time and space complexity ($O(N)$, etc.). ")
+                + ("Good time/space complexity analysis included. " if has_complexity else "Make sure to explicitly state time and space complexity (O(N), etc.). ")
                 + ("Well-structured response breakdown." if has_structure else "Try structuring your answer with an approach overview first.")
             )
             return {
@@ -243,7 +285,7 @@ Provide evaluation in exact JSON format:
   "improvements": ["<improvement 1>", "<improvement 2>"]
 }}
 """
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
         with httpx.Client(timeout=10.0) as client:
             resp = client.post(
                 url,
@@ -255,14 +297,9 @@ Provide evaluation in exact JSON format:
             if resp.status_code == 200:
                 data = resp.json()
                 raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(raw_text)
+                parsed = _parse_json_object(raw_text)
                 return {
-                    "scores": RubricScores(
-                        accuracy=float(parsed.get("accuracy", 7.0)),
-                        structure=float(parsed.get("structure", 7.0)),
-                        communication=float(parsed.get("communication", 7.0)),
-                        overall=float(parsed.get("overall", 70.0)),
-                    ),
+                    "scores": _clamp_scores(parsed),
                     "feedback": parsed.get("feedback", "Good effort with room for technical depth."),
                     "strengths": parsed.get("strengths", ["Solid foundational answer"]),
                     "improvements": parsed.get("improvements", ["Provide deeper technical clarity"]),
@@ -302,14 +339,9 @@ accuracy (0-10), structure (0-10), communication (0-10), overall (0-100), feedba
                 },
             )
             if resp.status_code == 200:
-                parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
+                parsed = _parse_json_object(resp.json()["choices"][0]["message"]["content"])
                 return {
-                    "scores": RubricScores(
-                        accuracy=float(parsed.get("accuracy", 7.0)),
-                        structure=float(parsed.get("structure", 7.0)),
-                        communication=float(parsed.get("communication", 7.0)),
-                        overall=float(parsed.get("overall", 70.0)),
-                    ),
+                    "scores": _clamp_scores(parsed),
                     "feedback": parsed.get("feedback", "Well-reasoned response."),
                     "strengths": parsed.get("strengths", ["Clear explanation"]),
                     "improvements": parsed.get("improvements", ["Add more depth on edge cases"]),
@@ -365,14 +397,9 @@ Provide evaluation in exact JSON format with the following keys:
             )
             if resp.status_code == 200:
                 raw_text = resp.json()["choices"][0]["message"]["content"]
-                parsed = json.loads(raw_text)
+                parsed = _parse_json_object(raw_text)
                 return {
-                    "scores": RubricScores(
-                        accuracy=float(parsed.get("accuracy", 7.0)),
-                        structure=float(parsed.get("structure", 7.0)),
-                        communication=float(parsed.get("communication", 7.0)),
-                        overall=float(parsed.get("overall", 70.0)),
-                    ),
+                    "scores": _clamp_scores(parsed),
                     "feedback": parsed.get("feedback", "Good effort with room for technical depth."),
                     "strengths": parsed.get("strengths", ["Solid foundational answer"]),
                     "improvements": parsed.get("improvements", ["Provide deeper technical clarity"]),

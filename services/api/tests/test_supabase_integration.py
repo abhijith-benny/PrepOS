@@ -18,6 +18,9 @@ REQUIRED_ENV = (
 
 @pytest.mark.integration
 def test_attempt_persists_across_repository_instances() -> None:
+    from app.core.config import settings
+    if settings.db_backend != "supabase":
+        pytest.skip("DB_BACKEND is not set to supabase")
     if any(not os.getenv(name) for name in REQUIRED_ENV):
         pytest.skip("real Supabase integration environment is not configured")
 

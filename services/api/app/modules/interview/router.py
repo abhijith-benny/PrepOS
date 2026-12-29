@@ -45,7 +45,10 @@ class InterviewStore:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.turns: dict[str, list[dict[str, Any]]] = {}
         self.supabase: Client | None = None
-        if settings.supabase_url and settings.supabase_service_role_key and create_client:
+        if settings.db_backend == "sqlite":
+            from app.shared.db import get_sqlite_client
+            self.supabase = get_sqlite_client(settings.resolved_sqlite_path())
+        elif settings.db_backend == "supabase" and settings.supabase_url and settings.supabase_service_role_key and create_client:
             self.supabase = create_client(settings.supabase_url, settings.supabase_service_role_key)
 
     def start(
@@ -61,8 +64,8 @@ class InterviewStore:
         if existing:
             if not force_new and existing.get("round_type") == round_type and existing.get("target_role") == target_role:
                 return existing
-            # If user started a new session or switched roles, complete the old one
-            self.update_session(existing["id"], {"status": "completed"})
+            # If user started a new session or switched roles, mark the old one abandoned
+            self.update_session(existing["id"], {"status": "abandoned"})
 
         session_id = str(uuid4())
         session = {
@@ -80,6 +83,8 @@ class InterviewStore:
             "started_at": datetime.now(timezone.utc).isoformat(),
             "completed_at": None,
         }
+        if settings.db_backend == "sqlite":
+            session["current_question"] = None
         if self.supabase:
             try:
                 self.supabase.table("interview_sessions").insert(session).execute()
@@ -89,6 +94,27 @@ class InterviewStore:
         self.sessions[session_id] = session
         self.turns[session_id] = []
         return session
+
+    def list_for_user(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        if self.supabase:
+            try:
+                rows = (
+                    self.supabase.table("interview_sessions")
+                    .select("*")
+                    .eq("user_id", user_id)
+                    .order("started_at", desc=True)
+                    .limit(limit)
+                    .execute()
+                    .data
+                )
+                for row in rows:
+                    self.sessions.setdefault(row["id"], row)
+                return rows
+            except Exception:
+                pass
+        local_rows = [s for s in self.sessions.values() if s["user_id"] == user_id]
+        local_rows.sort(key=lambda s: str(s.get("started_at") or ""), reverse=True)
+        return local_rows[:limit]
 
     def _find_in_progress(self, user_id: str) -> dict[str, Any] | None:
         local = next(
@@ -104,6 +130,7 @@ class InterviewStore:
                     .select("*")
                     .eq("user_id", user_id)
                     .eq("status", "in_progress")
+                    .order("started_at", desc=True)
                     .limit(1)
                     .execute()
                     .data
@@ -111,7 +138,6 @@ class InterviewStore:
                 if rows:
                     session = rows[0]
                     self.sessions[session["id"]] = session
-                    self.turns.setdefault(session["id"], [])
                     return session
             except Exception:
                 pass  # Supabase unavailable or table missing — use in-memory only
@@ -135,7 +161,6 @@ class InterviewStore:
                 if rows:
                     session = rows[0]
                     self.sessions[session_id] = session
-                    self.turns.setdefault(session_id, [])
                     return session
             except Exception:
                 pass  # Supabase unavailable or table missing — use in-memory only
@@ -172,13 +197,35 @@ class InterviewStore:
         if session_id in self.sessions:
             self.sessions[session_id].update(updates)
         if self.supabase:
+            allowed_cols = {
+                "status",
+                "current_question_index",
+                "overall_score",
+                "summary_feedback",
+                "strengths",
+                "improvements",
+                "completed_at",
+            }
+            if settings.db_backend == "sqlite":
+                allowed_cols.add("current_question")
+            db_updates = {k: v for k, v in updates.items() if k in allowed_cols}
+            if not db_updates:
+                return
             try:
-                self.supabase.table("interview_sessions").update(updates).eq("id", session_id).execute()
+                self.supabase.table("interview_sessions").update(db_updates).eq("id", session_id).execute()
             except Exception:
                 pass  # Gracefully degrade to in-memory only
 
 
 STORE = InterviewStore()
+
+
+@router.get("/sessions")
+def list_interviews(
+    current_user=Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    user_id = str(current_user.get("id", current_user.get("sub")))
+    return STORE.list_for_user(user_id)
 
 
 @router.post("/sessions", status_code=201)
@@ -207,7 +254,7 @@ def get_next_question(
     curr_index = session["current_question_index"]
     total = session["total_questions"]
 
-    if curr_index >= total or session["status"] == "completed":
+    if curr_index >= total or session["status"] in ("completed", "abandoned"):
         return NextQuestionResponse(
             session_id=session_id,
             turn_number=curr_index,
@@ -217,19 +264,23 @@ def get_next_question(
         )
 
     turn_number = curr_index + 1
-    turns = STORE.get_turns(session_id)
-    last_feedback = turns[-1].get("feedback") if turns else None
-    past_questions = [t.get("question") for t in turns if t.get("question")]
+    existing_q = session.get("current_question")
+    if isinstance(existing_q, dict) and existing_q.get("turn_number") == turn_number and existing_q.get("question"):
+        q_data = existing_q
+    else:
+        turns = STORE.get_turns(session_id)
+        last_feedback = turns[-1].get("feedback") if turns else None
+        past_questions = [t.get("question") for t in turns if t.get("question")]
 
-    q_data = InterviewQuestionGenerator.generate_question(
-        round_type=session["round_type"],
-        target_role=session["target_role"],
-        turn_number=turn_number,
-        previous_feedback=last_feedback,
-        past_questions=past_questions,
-    )
-    q_data["turn_number"] = turn_number
-    STORE.update_session(session_id, {"current_question": q_data})
+        q_data = InterviewQuestionGenerator.generate_question(
+            round_type=session["round_type"],
+            target_role=session["target_role"],
+            turn_number=turn_number,
+            previous_feedback=last_feedback,
+            past_questions=past_questions,
+        )
+        q_data["turn_number"] = turn_number
+        STORE.update_session(session_id, {"current_question": q_data})
 
     return NextQuestionResponse(
         session_id=session_id,
@@ -256,17 +307,27 @@ def submit_answer(
     user_id = str(current_user.get("id", current_user.get("sub")))
     session = STORE.get(session_id, user_id)
 
-    if session["status"] == "completed":
+    if session["status"] in ("completed", "abandoned"):
         raise HTTPException(status_code=400, detail="Interview session is already completed")
 
     turn_num = payload.turn_number
+    turns = STORE.get_turns(session_id)
+    if any(t.get("turn_number") == turn_num for t in turns):
+        raise HTTPException(status_code=409, detail=f"Turn {turn_num} has already been answered")
+
+    expected_turn = session["current_question_index"] + 1
+    if turn_num != expected_turn:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Expected turn_number {expected_turn}, got {turn_num}",
+        )
+
     # Use the question recorded for this turn, or generate with past context
+    past_questions = [t.get("question") for t in turns if t.get("question")]
     curr_q = session.get("current_question")
-    if curr_q and curr_q.get("turn_number") == turn_num:
+    if isinstance(curr_q, dict) and curr_q.get("turn_number") == turn_num and curr_q.get("question"):
         q_data = curr_q
     else:
-        turns = STORE.get_turns(session_id)
-        past_questions = [t.get("question") for t in turns if t.get("question")]
         q_data = InterviewQuestionGenerator.generate_question(
             round_type=session["round_type"],
             target_role=session["target_role"],
@@ -307,10 +368,10 @@ def submit_answer(
 
     next_idx = turn_num
     is_done = next_idx >= session["total_questions"]
-    STORE.update_session(session_id, {"current_question_index": next_idx})
 
     next_q = None
     next_turn_no = None
+    next_q_data = None
     if not is_done:
         next_turn_no = next_idx + 1
         next_q_data = InterviewQuestionGenerator.generate_question(
@@ -318,8 +379,18 @@ def submit_answer(
             target_role=session["target_role"],
             turn_number=next_turn_no,
             previous_feedback=evaluation["feedback"],
+            past_questions=past_questions + [q_data["question"]],
         )
+        next_q_data["turn_number"] = next_turn_no
         next_q = next_q_data["question"]
+
+    STORE.update_session(
+        session_id,
+        {
+            "current_question_index": next_idx,
+            "current_question": next_q_data,
+        },
+    )
 
     return TurnEvaluationResponse(
         turn_number=turn_num,
@@ -358,6 +429,22 @@ def complete_interview(
     user_id = str(current_user.get("id", current_user.get("sub")))
     session = STORE.get(session_id, user_id)
     turns = STORE.get_turns(session_id)
+
+    if session.get("status") == "completed" and session.get("completed_at"):
+        return SessionSummaryResponse(
+            session_id=session_id,
+            user_id=user_id,
+            round_type=session["round_type"],
+            target_role=session["target_role"],
+            status="completed",
+            total_questions=session["total_questions"],
+            completed_turns=len(turns),
+            overall_score=session.get("overall_score") or 0.0,
+            summary_feedback=session.get("summary_feedback") or "Completed",
+            strengths=session.get("strengths") or [],
+            improvements=session.get("improvements") or [],
+            turns=turns,
+        )
 
     if not turns:
         overall_score = 0.0

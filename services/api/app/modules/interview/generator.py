@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import random
+import re
 from typing import Any
 import httpx
 
@@ -158,11 +159,18 @@ class InterviewQuestionGenerator:
         previous_feedback: str | None = None,
         past_questions: list[str] | None = None,
     ) -> dict[str, str]:
-        # 1. Attempt dynamic question generation via Groq LLM if key is available
+        # 1. Attempt dynamic question generation via available LLM (Groq -> Gemini -> OpenAI)
         groq_key = settings.groq_api_key or os.getenv("GROQ_API_KEY")
-        if groq_key:
+        gemini_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY")
+        openai_key = settings.openai_api_key or os.getenv("OPENAI_API_KEY")
+
+        for provider, key in [("groq", groq_key), ("gemini", gemini_key), ("openai", openai_key)]:
+            if not key:
+                continue
             try:
-                dynamic_q = cls._generate_groq(
+                dynamic_q = cls._generate_with_provider(
+                    provider=provider,
+                    api_key=key,
                     round_type=round_type,
                     target_role=target_role,
                     turn_number=turn_number,
@@ -172,7 +180,7 @@ class InterviewQuestionGenerator:
                 if dynamic_q:
                     return dynamic_q
             except Exception as e:
-                logger.warning("Groq dynamic question generation failed, using curated bank: %s", e)
+                logger.warning("%s dynamic question generation failed, trying fallback: %s", provider, e)
 
         # 2. Curated Question Bank fallback with non-repeating selection
         return cls._generate_from_bank(
@@ -183,19 +191,32 @@ class InterviewQuestionGenerator:
         )
 
     @classmethod
-    def _generate_groq(
+    def _parse_question_json(cls, raw_text: str) -> dict[str, str] | None:
+        cleaned = raw_text.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+        data = json.loads(cleaned)
+        if data.get("question") and data.get("topic"):
+            return {
+                "topic": str(data["topic"]).strip(),
+                "question": str(data["question"]).strip(),
+                "hint": str(data.get("hint", "")).strip(),
+                "model_answer": str(data.get("model_answer", "")).strip(),
+            }
+        return None
+
+    @classmethod
+    def _generate_with_provider(
         cls,
+        provider: str,
+        api_key: str,
         round_type: str,
         target_role: str,
         turn_number: int,
         previous_feedback: str | None = None,
         past_questions: list[str] | None = None,
     ) -> dict[str, str] | None:
-        groq_key = settings.groq_api_key or os.getenv("GROQ_API_KEY")
-        if not groq_key:
-            return None
-
-        groq_model = settings.groq_model or "openai/gpt-oss-120b"
         past_list = [q.strip() for q in (past_questions or []) if q and q.strip()]
         past_str = "\n".join(f"- {q}" for q in past_list) if past_list else "None (first question)"
         prev_fb = f"Candidate's previous feedback: {previous_feedback}" if previous_feedback else "First question of session."
@@ -225,14 +246,42 @@ Output valid JSON in this exact structure:
   "model_answer": "<Concise reference answer covering key points>"
 }}"""
 
-        headers = {
-            "Authorization": f"Bearer {groq_key}",
-            "Content-Type": "application/json",
-        }
+        if provider == "gemini":
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    url,
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json"},
+                    },
+                )
+                if resp.status_code == 200:
+                    raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    return cls._parse_question_json(raw_text)
+            return None
+
+        if provider == "openai":
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": "gpt-4o-mini",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.75,
+                    },
+                )
+                if resp.status_code == 200:
+                    return cls._parse_question_json(resp.json()["choices"][0]["message"]["content"])
+            return None
+
+        groq_model = settings.groq_model or "openai/gpt-oss-120b"
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
-                headers=headers,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json={
                     "model": groq_model,
                     "messages": [{"role": "user", "content": prompt}],
@@ -241,14 +290,7 @@ Output valid JSON in this exact structure:
                 },
             )
             if resp.status_code == 200:
-                data = json.loads(resp.json()["choices"][0]["message"]["content"])
-                if data.get("question") and data.get("topic"):
-                    return {
-                        "topic": str(data["topic"]).strip(),
-                        "question": str(data["question"]).strip(),
-                        "hint": str(data.get("hint", "")).strip(),
-                        "model_answer": str(data.get("model_answer", "")).strip(),
-                    }
+                return cls._parse_question_json(resp.json()["choices"][0]["message"]["content"])
         return None
 
     @classmethod

@@ -964,7 +964,41 @@ select {
 .turn-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 0.75rem;
   margin-top: 1rem;
+}
+
+.interview-resume-banner,
+.interview-history-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 0.9rem 1.1rem;
+}
+
+.interview-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border-top: 1px solid #1f2937;
+  padding-top: 1rem;
+}
+
+.interview-history h4,
+.interview-turns-review h4 {
+  margin: 0;
+  color: #e2e8f0;
+}
+
+.interview-history-list,
+.interview-turns-review {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
 }
 
 .turn-feedback-card {

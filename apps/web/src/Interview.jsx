@@ -11,12 +11,16 @@ export default function Interview() {
   const [targetRole, setTargetRole] = useState('Software Engineer')
   const [totalQuestions, setTotalQuestions] = useState(3)
 
-  // Active interview state
+  // History & active interview state
+  const [pastSessions, setPastSessions] = useState([])
+  const [loadingHistory, setLoadingHistory] = useState(false)
   const [activeSession, setActiveSession] = useState(null)
   const [currentTurn, setCurrentTurn] = useState(null)
   const [userAnswer, setUserAnswer] = useState('')
   const [isRecording, setIsRecording] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [completing, setCompleting] = useState(false)
   const [lastTurnFeedback, setLastTurnFeedback] = useState(null)
   const [sessionReport, setSessionReport] = useState(null)
   const [elapsedTime, setElapsedTime] = useState(0)
@@ -26,6 +30,30 @@ export default function Interview() {
   const recognitionRef = useRef(null)
   const isRecordingRef = useRef(false)
   const speechBaseTextRef = useRef('')
+  const userAnswerRef = useRef('')
+
+  useEffect(() => {
+    userAnswerRef.current = userAnswer
+  }, [userAnswer])
+
+  async function refreshHistory() {
+    if (!token) return
+    setLoadingHistory(true)
+    try {
+      const list = await apiRequest('/interview/sessions', { method: 'GET' }, token)
+      if (Array.isArray(list)) {
+        setPastSessions(list)
+      }
+    } catch {
+      // Non-fatal if history fetch fails
+    } finally {
+      setLoadingHistory(false)
+    }
+  }
+
+  useEffect(() => {
+    refreshHistory()
+  }, [token])
 
   // Initialize Web Speech Recognition if supported by browser
   useEffect(() => {
@@ -61,7 +89,6 @@ export default function Interview() {
       }
 
       recognition.onerror = (event) => {
-        // 'no-speech' happens when the speaker pauses between sentences to think; do NOT abort!
         if (event.error === 'no-speech') {
           return
         }
@@ -74,20 +101,16 @@ export default function Interview() {
       }
 
       recognition.onend = () => {
-        // If the user has not manually clicked Stop, Chrome paused due to silence -> restart automatically!
         if (isRecordingRef.current) {
-          setUserAnswer((prev) => {
-            speechBaseTextRef.current = prev.trim()
-            return prev
-          })
+          speechBaseTextRef.current = userAnswerRef.current.trim()
           try {
             recognition.start()
-          } catch (e) {
+          } catch {
             setTimeout(() => {
               if (isRecordingRef.current) {
                 try {
                   recognition.start()
-                } catch (err) {}
+                } catch {}
               }
             }, 150)
           }
@@ -104,7 +127,7 @@ export default function Interview() {
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop()
-        } catch (e) {}
+        } catch {}
       }
     }
   }, [])
@@ -122,23 +145,30 @@ export default function Interview() {
     return () => clearInterval(timerRef.current)
   }, [currentTurn, lastTurnFeedback, sessionReport])
 
-  function toggleRecording() {
-    if (!recognitionRef.current) {
-      alert('Speech recognition is not supported in this browser. Please type your answer or use Chrome/Edge.')
-      return
-    }
-
-    if (isRecordingRef.current) {
+  function stopSpeechIfActive() {
+    if (isRecordingRef.current && recognitionRef.current) {
       isRecordingRef.current = false
       setIsRecording(false)
       try {
         recognitionRef.current.stop()
-      } catch (e) {}
-      speechBaseTextRef.current = userAnswer.trim()
+      } catch {}
+    }
+  }
+
+  function toggleRecording() {
+    if (!recognitionRef.current) {
+      setError('Speech recognition is not supported in this browser. Please type your answer or use Chrome/Edge.')
+      return
+    }
+
+    if (isRecordingRef.current) {
+      stopSpeechIfActive()
+      speechBaseTextRef.current = userAnswerRef.current.trim()
     } else {
+      setError('')
       isRecordingRef.current = true
       setIsRecording(true)
-      speechBaseTextRef.current = userAnswer.trim()
+      speechBaseTextRef.current = userAnswerRef.current.trim()
       try {
         recognitionRef.current.start()
       } catch (err) {
@@ -148,7 +178,9 @@ export default function Interview() {
   }
 
   async function handleStartInterview() {
+    if (starting) return
     setError('')
+    setStarting(true)
     setSessionReport(null)
     setLastTurnFeedback(null)
     speechBaseTextRef.current = ''
@@ -159,7 +191,7 @@ export default function Interview() {
           method: 'POST',
           body: JSON.stringify({
             round_type: roundType,
-            target_role: targetRole,
+            target_role: targetRole.trim() || 'Software Engineer',
             total_questions: Number(totalQuestions),
             force_new: true,
           }),
@@ -170,6 +202,28 @@ export default function Interview() {
       await loadNextQuestion(created.id)
     } catch (err) {
       setError(err.message || 'Failed to start interview')
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  async function handleResumeSession(sessionToResume) {
+    setError('')
+    setSessionReport(null)
+    setLastTurnFeedback(null)
+    setActiveSession(sessionToResume)
+    await loadNextQuestion(sessionToResume.id)
+  }
+
+  async function handleViewReport(sessionId) {
+    setError('')
+    try {
+      const summary = await apiRequest(`/interview/sessions/${sessionId}`, { method: 'GET' }, token)
+      setSessionReport(summary)
+      setActiveSession(null)
+      setCurrentTurn(null)
+    } catch (err) {
+      setError(err.message || 'Failed to load interview report')
     }
   }
 
@@ -196,13 +250,7 @@ export default function Interview() {
     }
     setError('')
     setSubmitting(true)
-    if (isRecordingRef.current && recognitionRef.current) {
-      isRecordingRef.current = false
-      setIsRecording(false)
-      try {
-        recognitionRef.current.stop()
-      } catch (e) {}
-    }
+    stopSpeechIfActive()
 
     try {
       const evaluation = await apiRequest(
@@ -226,22 +274,31 @@ export default function Interview() {
   }
 
   async function finishInterview(sessionId = activeSession?.id) {
+    if (completing) return
+    setCompleting(true)
+    stopSpeechIfActive()
     try {
       const summary = await apiRequest(`/interview/sessions/${sessionId}/complete`, { method: 'POST' }, token)
       setSessionReport(summary)
       setCurrentTurn(null)
       setLastTurnFeedback(null)
+      refreshHistory()
     } catch (err) {
       setError(err.message)
+    } finally {
+      setCompleting(false)
     }
   }
+
+  const inProgressSession = pastSessions.find((s) => s.status === 'in_progress')
+  const completedSessions = pastSessions.filter((s) => s.status === 'completed')
 
   // Final Evaluation Report View
   if (sessionReport) {
     return (
       <div className="interview-panel">
         <div className="eyebrow">Interview Completed</div>
-        <h2>{sessionReport.round_type.toUpperCase()} Round Performance</h2>
+        <h2>{sessionReport.round_type.toUpperCase()} Round Performance &mdash; {sessionReport.target_role}</h2>
         <div className="score-summary-card">
           <div className="score-circle">
             <span className="big-number">{Math.round(sessionReport.overall_score)}</span>
@@ -273,8 +330,44 @@ export default function Interview() {
           </div>
         </div>
 
-        <button className="primary" onClick={() => { setActiveSession(null); setSessionReport(null) }}>
-          Start Another Mock Interview
+        {Array.isArray(sessionReport.turns) && sessionReport.turns.length > 0 && (
+          <div className="interview-turns-review">
+            <h4>Question-by-Question Breakdown</h4>
+            {sessionReport.turns.map((turn) => (
+              <div key={turn.id || turn.turn_number} className="turn-feedback-card">
+                <div className="interview-header">
+                  <div>
+                    <span className="eyebrow">Question {turn.turn_number}</span>
+                    {turn.topic && <span className="badge">{turn.topic}</span>}
+                  </div>
+                  <strong className="high-score">{Math.round(turn.overall_turn_score ?? 0)}/100</strong>
+                </div>
+                <p><strong>Prompt:</strong> {turn.question}</p>
+                <p><strong>Your Answer:</strong> {turn.answer_transcript}</p>
+                <div className="coach-feedback">
+                  <strong>Coach Feedback:</strong>
+                  <p>{turn.feedback}</p>
+                </div>
+                {turn.model_answer && (
+                  <details className="model-answer-details">
+                    <summary>View Reference Model Answer</summary>
+                    <p>{turn.model_answer}</p>
+                  </details>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <button
+          className="primary"
+          onClick={() => {
+            setActiveSession(null)
+            setSessionReport(null)
+            refreshHistory()
+          }}
+        >
+          Back to Interview Room
         </button>
       </div>
     )
@@ -289,6 +382,21 @@ export default function Interview() {
         <p>Dynamic technical and HR interview rounds with speech-to-text input and instant rubric-based scoring.</p>
 
         {error && <p className="error">{error}</p>}
+
+        {inProgressSession && (
+          <div className="interview-resume-banner">
+            <div>
+              <strong>Unfinished {inProgressSession.round_type.toUpperCase()} Interview</strong>
+              <p className="voice-note">
+                {inProgressSession.target_role} &middot; Answered {inProgressSession.current_question_index} of{' '}
+                {inProgressSession.total_questions} questions
+              </p>
+            </div>
+            <button type="button" className="primary" onClick={() => handleResumeSession(inProgressSession)}>
+              Resume Session
+            </button>
+          </div>
+        )}
 
         <div className="setup-grid">
           <label>
@@ -319,9 +427,31 @@ export default function Interview() {
           </label>
         </div>
 
-        <button className="primary-action" onClick={handleStartInterview}>
-          Enter Interview Room
+        <button className="primary-action" onClick={handleStartInterview} disabled={starting}>
+          {starting ? 'Preparing Interview Room...' : 'Enter Interview Room'}
         </button>
+
+        {!loadingHistory && completedSessions.length > 0 && (
+          <div className="interview-history">
+            <h4>Past Mock Interviews</h4>
+            <div className="interview-history-list">
+              {completedSessions.slice(0, 5).map((item) => (
+                <div key={item.id} className="interview-history-item">
+                  <div>
+                    <strong>{item.round_type.toUpperCase()} &middot; {item.target_role}</strong>
+                    <div className="voice-note">
+                      {item.current_question_index}/{item.total_questions} questions &middot; Score:{' '}
+                      {Math.round(item.overall_score ?? 0)}/100
+                    </div>
+                  </div>
+                  <button type="button" className="secondary" onClick={() => handleViewReport(item.id)}>
+                    View Report
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -368,12 +498,26 @@ export default function Interview() {
             className="answer-textarea"
             rows={5}
             value={userAnswer}
-            onChange={(e) => setUserAnswer(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value
+              setUserAnswer(val)
+              if (!isRecordingRef.current) {
+                speechBaseTextRef.current = val
+              }
+            }}
             placeholder="Type or dictate your answer here..."
           />
 
           <div className="turn-actions">
-            <button className="primary" onClick={handleSubmitAnswer} disabled={submitting}>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => finishInterview()}
+              disabled={submitting || completing}
+            >
+              {completing ? 'Finishing...' : 'End Interview Early'}
+            </button>
+            <button className="primary" onClick={handleSubmitAnswer} disabled={submitting || completing}>
               {submitting ? 'Analyzing with Rubric AI...' : 'Submit Answer for Rubric Evaluation'}
             </button>
           </div>
@@ -412,8 +556,8 @@ export default function Interview() {
 
           <div className="turn-actions">
             {lastTurnFeedback.is_complete ? (
-              <button className="primary" onClick={() => finishInterview()}>
-                View Final Placement Report
+              <button className="primary" onClick={() => finishInterview()} disabled={completing}>
+                {completing ? 'Generating Report...' : 'View Final Placement Report'}
               </button>
             ) : (
               <button className="primary" onClick={() => loadNextQuestion()}>

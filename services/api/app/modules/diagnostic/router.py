@@ -154,7 +154,10 @@ class SessionStore:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.supabase: Client | None = None
         self.legacy_completion = False
-        if settings.supabase_url and settings.supabase_service_role_key and create_client:
+        if settings.db_backend == "sqlite":
+            from app.shared.db import get_sqlite_client
+            self.supabase = get_sqlite_client(settings.resolved_sqlite_path())
+        elif settings.db_backend == "supabase" and settings.supabase_url and settings.supabase_service_role_key and create_client:
             self.supabase = create_client(settings.supabase_url, settings.supabase_service_role_key)
 
     def _questions(self, force_reload: bool = False) -> list[dict[str, Any]]:

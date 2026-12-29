@@ -15,6 +15,7 @@ def in_memory_repositories(request: pytest.FixtureRequest, monkeypatch: pytest.M
 	from app.main import app
 	import app.main as main_module
 	import app.modules.diagnostic.router as diagnostic_router
+	import app.modules.interview.router as interview_router
 	import app.modules.scheduler.router as scheduler_router
 	import app.shared.events as events_module
 	import app.shared.learner_model as learner_model
@@ -34,6 +35,9 @@ def in_memory_repositories(request: pytest.FixtureRequest, monkeypatch: pytest.M
 	monkeypatch.setattr(diagnostic_router.STORE, "supabase", None)
 	monkeypatch.setattr(diagnostic_router.STORE, "legacy_completion", True)
 	diagnostic_router.STORE.sessions.clear()
+	monkeypatch.setattr(interview_router.STORE, "supabase", None)
+	interview_router.STORE.sessions.clear()
+	interview_router.STORE.turns.clear()
 	monkeypatch.setattr(scheduler_router, "profile_repository", InMemoryProfileRepository())
 	monkeypatch.setattr(scheduler_router, "study_plan_repository", InMemoryStudyPlanRepository())
 	monkeypatch.setattr(scheduler_router, "topic_repository", InMemoryTopicRepository())
